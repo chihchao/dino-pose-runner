@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dino Pose Runner - Fixed</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/pose@0.8/dist/teachablemachine-pose.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Inter:wght@400;700;900&display=swap');
+        
+        body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; color: #374151; margin: 0; padding: 15px; }
+        .pixel-font { font-family: 'Press Start 2P', cursive; }
+        
+        #game-canvas {
+            image-rendering: pixelated;
+            display: block;
+            width: 100%;
+            height: 100%;
+            background-color: #fff;
+        }
+
+        .webcam-box {
+            aspect-ratio: 4 / 3;
+            background: #000;
+            border-radius: 1.5rem;
+            overflow: hidden;
+            position: relative;
+            box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1);
+            border: 4px solid white;
+        }
+
+        .jump-flash {
+            animation: jump-bg 0.2s ease-out;
+        }
+        @keyframes jump-bg {
+            0% { background-color: #fff; }
+            50% { background-color: #eef2ff; }
+            100% { background-color: #fff; }
+        }
+
+        .btn-game {
+            transition: all 0.2s;
+            box-shadow: 0 4px 0 #15803d;
+        }
+        .btn-game:active {
+            transform: translateY(4px);
+            box-shadow: 0 0 0 #15803d;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="max-w-5xl mx-auto space-y-6">
+        <div class="bg-white p-5 rounded-3xl shadow-sm border border-gray-200">
+            <div class="flex flex-col md:flex-row justify-between items-center gap-6">
+                <div class="text-left w-full">
+                    <h1 class="text-3xl font-black text-gray-800 uppercase tracking-tighter not-italic">
+                        Dino Pose <span class="text-blue-600">Runner</span>
+                    </h1>
+                    <p class="text-[10px] text-gray-400 font-bold uppercase tracking-widest mt-1">AI Detection Threshold: 80%</p>
+                </div>
+                <div class="flex w-full gap-2">
+                    <input id="modelUrl" type="text" placeholder="貼上 Teachable Machine 網址 (需含最後的 /)..." 
+                           class="flex-1 px-5 py-3 bg-gray-50 border border-gray-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm">
+                    <button id="loadModelBtn" class="bg-gray-900 text-white px-6 py-3 rounded-2xl font-bold hover:bg-black transition-all text-sm whitespace-nowrap shadow-lg">
+                        載入模型
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-6">
+            <!-- 左側：鏡頭縮小靠左 -->
+            <div class="md:col-span-4 lg:col-span-3">
+                <div class="webcam-box">
+                    <canvas id="canvas-webcam" class="w-full h-full object-cover scale-x-[-1]"></canvas>
+                    <div id="loading-spinner" class="absolute inset-0 flex items-center justify-center bg-black/80 hidden">
+                        <div class="animate-spin rounded-full h-10 w-10 border-4 border-t-blue-500 border-white/20"></div>
+                    </div>
+                    <div class="absolute bottom-3 left-3 right-3">
+                        <div class="bg-black/40 backdrop-blur-md text-[10px] text-white px-3 py-1.5 rounded-xl flex items-center gap-2 border border-white/10">
+                            <div class="w-2.5 h-2.5 rounded-full bg-red-500" id="status-dot"></div>
+                            <span id="pose-status" class="uppercase font-bold tracking-wider">Disconnected</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右側：分數資訊移到鏡頭右側 -->
+            <div class="md:col-span-8 lg:col-span-9">
+                <div class="bg-white rounded-[2rem] p-8 shadow-sm border border-gray-200 h-full flex flex-col justify-center relative overflow-hidden">
+                    <div class="flex flex-col md:flex-row justify-between items-start md:items-end gap-6 relative z-10">
+                        <div>
+                            <p class="text-[11px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2">Current Score</p>
+                            <p id="score" class="pixel-font text-5xl text-gray-800">00000</p>
+                        </div>
+                        <div class="text-left md:text-right border-l-4 md:border-l-0 md:border-r-4 border-blue-100 pl-4 md:pr-4">
+                            <p class="text-[11px] font-black text-blue-400 uppercase tracking-[0.2em] mb-2">High Score</p>
+                            <p id="high-score" class="pixel-font text-2xl text-gray-400">00000</p>
+                        </div>
+                    </div>
+                    <!-- 裝飾背景 -->
+                    <div class="absolute -right-4 -bottom-4 opacity-[0.03] pointer-events-none">
+                        <svg width="200" height="200" viewBox="0 0 44 47"><path fill="#000" d="M22,2h16v4h4v4h4v12h-4v4h-4v4h-8v4h-4v4h-4v4h-4v4h-4v-4h-4v-4h-4v-4h-4v-4h-4V18h4v-4h4v-4h4v-4h4v-4h4V2z"/></svg>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-[2.5rem] shadow-2xl border-8 border-white overflow-hidden relative">
+            <div id="game-container" class="relative w-full aspect-[21/9] md:aspect-[5/1] min-h-[220px]">
+                <canvas id="game-canvas"></canvas>
+                
+                <!-- 遊戲覆蓋層 -->
+                <div id="game-overlay" class="absolute inset-0 bg-white/95 backdrop-blur-md flex flex-col items-center justify-center z-50 p-6 text-center transition-all duration-500">
+                    <div class="mb-6 animate-bounce">
+                        <svg width="60" height="60" viewBox="0 0 44 47"><path fill="#535353" d="M22,2h16v4h4v4h4v12h-4v4h-4v4h-8v4h-4v4h-4v4h-4v4h-4v-4h-4v-4h-4v-4h-4v-4h-4V18h4v-4h4v-4h4v-4h4v-4h4V2z M10,14h4v4h-4V14z"/></svg>
+                    </div>
+                    <h2 id="instruction" class="pixel-font text-xl text-gray-800 mb-8 uppercase tracking-widest">Ready to Run?</h2>
+                    <button id="startBtn" class="pixel-font btn-game bg-green-500 text-white px-12 py-5 rounded-2xl text-base hidden hover:bg-green-600 active:scale-95 transition-transform">
+                        START GAME
+                    </button>
+                    <div id="wait-msg" class="flex flex-col items-center gap-2 mt-4">
+                        <p class="text-xs text-gray-400 font-bold uppercase tracking-widest">請先貼上模型網址並載入</p>
+                        <p class="text-[10px] text-gray-300 italic">支援 Google Sites (請確保瀏覽器允許相機權限)</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const gCanvas = document.getElementById('game-canvas');
+        const gCtx = gCanvas.getContext('2d');
+        const webcamCanvas = document.getElementById('canvas-webcam');
+        const webcamCtx = webcamCanvas.getContext('2d');
+        
+        let model, webcam;
+        let gameRunning = false;
+        let score = 0;
+        let highScore = 0;
+        let obstacles = [];
+        let gameFrame = 0;
+        let speed = 8;
+        let groundY = 0;
+
+        function resizeCanvas() {
+            const container = document.getElementById('game-container');
+            gCanvas.width = container.clientWidth;
+            gCanvas.height = container.clientHeight;
+            // 讓跑道更靠下方
+            groundY = gCanvas.height - 30; 
+        }
+
+        class Dino {
+            constructor() {
+                this.width = 44;
+                this.height = 47;
+                this.x = 80;
+                this.y = 0;
+                this.dy = 0;
+                this.jumpForce = -16;
+                this.gravity = 0.85;
+                this.isJumping = false;
+            }
+            init() {
+                this.y = groundY - this.height;
+                this.dy = 0;
+                this.isJumping = false;
+            }
+            jump() {
+                if (!this.isJumping) {
+                    this.dy = this.jumpForce;
+                    this.isJumping = true;
+                }
+            }
+            update() {
+                this.dy += this.gravity;
+                this.y += this.dy;
+                if (this.y > groundY - this.height) {
+                    this.y = groundY - this.height;
+                    this.dy = 0;
+                    this.isJumping = false;
+                }
+                this.draw();
+            }
+            draw() {
+                gCtx.save();
+                gCtx.translate(this.x, this.y);
+                gCtx.fillStyle = "#535353";
+                
+                // 經典 Chrome 小恐龍像素繪製
+                // 頭與嘴
+                gCtx.fillRect(22, 0, 16, 4);
+                gCtx.fillRect(22, 4, 20, 4);
+                gCtx.fillRect(22, 8, 20, 4);
+                gCtx.fillRect(22, 12, 12, 4);
+                gCtx.fillRect(22, 16, 16, 4);
+                
+                // 身體
+                gCtx.fillRect(0, 16, 22, 4);
+                gCtx.fillRect(0, 20, 26, 4);
+                gCtx.fillRect(4, 24, 22, 4);
+                gCtx.fillRect(8, 28, 18, 4);
+                gCtx.fillRect(12, 32, 10, 4);
+
+                // 腳起動畫
+                const step = Math.floor(gameFrame / 5) % 2;
+                if (this.isJumping) {
+                    gCtx.fillRect(12, 36, 4, 8);
+                    gCtx.fillRect(20, 36, 4, 8);
+                } else {
+                    // 跑步動作
+                    if (step === 0) {
+                        gCtx.fillRect(12, 36, 4, 8); // 左腳下
+                        gCtx.fillRect(20, 36, 4, 4); // 右腳縮
+                    } else {
+                        gCtx.fillRect(12, 36, 4, 4); // 左腳縮
+                        gCtx.fillRect(20, 36, 4, 8); // 右腳下
+                    }
+                }
+
+                // 眼睛 (修復原來的 y 未定義錯誤)
+                gCtx.fillStyle = "#fff";
+                gCtx.fillRect(26, 4, 4, 4); 
+                gCtx.restore();
+            }
+        }
+
+        class Cactus {
+            constructor() {
+                this.width = 20 + Math.random() * 30;
+                this.height = 40 + Math.random() * 30;
+                this.x = gCanvas.width;
+                this.y = groundY - this.height;
+                this.color = "#535353";
+            }
+            update() {
+                this.x -= speed;
+                this.draw();
+            }
+            draw() {
+                gCtx.fillStyle = this.color;
+                // 繪製仙人掌主幹
+                gCtx.fillRect(this.x + this.width/4, this.y, this.width/2, this.height);
+                // 繪製左右分支
+                if (this.height > 50) {
+                    gCtx.fillRect(this.x, this.y + 15, this.width/4, 10);
+                    gCtx.fillRect(this.x + this.width*0.75, this.y + 10, this.width/4, 10);
+                }
+            }
+        }
+
+        const dino = new Dino();
+
+        async function initAI() {
+            let URL = document.getElementById('modelUrl').value.trim();
+            if (!URL) return;
+            if (!URL.endsWith('/')) URL += '/';
+
+            document.getElementById('loading-spinner').classList.remove('hidden');
+            document.getElementById('pose-status').innerText = "CONNECTING...";
+
+            try {
+                // 載入模型
+                model = await tmPose.load(URL + "model.json", URL + "metadata.json");
+                
+                // 設定 4:3 鏡頭，確保等比縮小不裁切
+                const size = 480; 
+                webcam = new tmPose.Webcam(size, size * 0.75, true); 
+                
+                // Google Sites iframe 權限要求
+                await webcam.setup(); 
+                await webcam.play();
+                
+                webcamCanvas.width = size;
+                webcamCanvas.height = size * 0.75;
+
+                document.getElementById('loading-spinner').classList.add('hidden');
+                document.getElementById('startBtn').classList.remove('hidden');
+                document.getElementById('wait-msg').classList.add('hidden');
+                document.getElementById('pose-status').innerText = "ACTIVE";
+                document.getElementById('status-dot').className = "w-2.5 h-2.5 rounded-full bg-green-500 shadow-[0_0_8px_#22c55e]";
+                
+                requestAnimationFrame(aiLoop);
+            } catch (e) {
+                console.error("AI Init Error:", e);
+                document.getElementById('loading-spinner').classList.add('hidden');
+                document.getElementById('pose-status').innerText = "ERROR";
+                document.getElementById('status-dot').className = "w-2.5 h-2.5 rounded-full bg-red-500";
+                
+                // 友善提示
+                const msg = e.name === "NotAllowedError" ? "請允許相機權限才能玩哦！" : "模型載入失敗，請檢查網址是否正確。";
+                document.getElementById('instruction').innerText = "Ops! 權限或網址錯誤";
+                document.getElementById('wait-msg').innerHTML = `<p class='text-red-400 font-bold'>${msg}</p>`;
+            }
+        }
+
+        async function aiLoop() {
+            if (webcam) {
+                webcam.update();
+                const { pose, posenetOutput } = await model.estimatePose(webcam.canvas);
+                const prediction = await model.predict(posenetOutput);
+
+                // 等比繪製鏡頭影像
+                webcamCtx.drawImage(webcam.canvas, 0, 0, webcamCanvas.width, webcamCanvas.height);
+                
+                // 門檻設定：動作 1 (索引 1) 需 > 80% (0.8)
+                if (prediction[1] && prediction[1].probability > 0.8) {
+                    if (gameRunning) dino.jump();
+                    document.getElementById('status-dot').className = "w-2.5 h-2.5 rounded-full bg-blue-500 animate-ping shadow-[0_0_8px_#3b82f6]";
+                } else {
+                    document.getElementById('status-dot').className = "w-2.5 h-2.5 rounded-full bg-green-500 shadow-[0_0_8px_#22c55e]";
+                }
+            }
+            requestAnimationFrame(aiLoop);
+        }
+
+        function update() {
+            if (!gameRunning) return;
+
+            gCtx.clearRect(0, 0, gCanvas.width, gCanvas.height);
+
+            // 地平線 (跑道)
+            gCtx.strokeStyle = "#e5e7eb";
+            gCtx.lineWidth = 3;
+            gCtx.beginPath(); 
+            gCtx.moveTo(0, groundY); 
+            gCtx.lineTo(gCanvas.width, groundY); 
+            gCtx.stroke();
+
+            gameFrame++;
+            speed = 8 + score / 800; // 速度隨分數略微提升
+
+            dino.update();
+
+            // 障礙物生成
+            if (gameFrame % 85 === 0) {
+                obstacles.push(new Cactus());
+            }
+
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                obstacles[i].update();
+                
+                // 精確碰撞偵測
+                if (
+                    obstacles[i].x < dino.x + dino.width - 10 &&
+                    obstacles[i].x + obstacles[i].width > dino.x + 10 &&
+                    obstacles[i].y < dino.y + dino.height - 5
+                ) {
+                    gameOver();
+                }
+
+                // 計分與移除
+                if (obstacles[i].x + obstacles[i].width < 0) {
+                    obstacles.splice(i, 1);
+                    score += 10;
+                    document.getElementById('score').innerText = score.toString().padStart(5, '0');
+                }
+            }
+            requestAnimationFrame(update);
+        }
+
+        function startGame() {
+            resizeCanvas();
+            gameRunning = true;
+            score = 0;
+            obstacles = [];
+            gameFrame = 0;
+            dino.init();
+            document.getElementById('score').innerText = "00000";
+            document.getElementById('game-overlay').style.opacity = "0";
+            document.getElementById('game-overlay').style.pointerEvents = "none";
+            update();
+        }
+
+        function gameOver() {
+            gameRunning = false;
+            if (score > highScore) {
+                highScore = score;
+                document.getElementById('high-score').innerText = highScore.toString().padStart(5, '0');
+            }
+            document.getElementById('game-overlay').style.opacity = "1";
+            document.getElementById('game-overlay').style.pointerEvents = "auto";
+            document.getElementById('instruction').innerText = "GAME OVER";
+            document.getElementById('startBtn').innerText = "RETRY";
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        document.getElementById('loadModelBtn').addEventListener('click', initAI);
+        document.getElementById('startBtn').addEventListener('click', startGame);
+        window.addEventListener('keydown', (e) => { 
+            if (e.code === 'Space') {
+                if (gameRunning) {
+                    dino.jump();
+                    e.preventDefault();
+                } else if (document.getElementById('startBtn').offsetParent !== null) {
+                    startGame();
+                }
+            }
+        });
+
+        window.onload = () => {
+            resizeCanvas();
+            dino.init();
+            // 預繪製恐龍
+            dino.draw();
+        };
+    </script>
+</body>
+</html>
